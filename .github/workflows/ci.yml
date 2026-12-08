@@ -81,7 +81,7 @@ jobs:
         apt-get update -qq
         apt-get install -y --no-install-recommends libssl-dev python3 openssl
         git init /tmp/redis
-        git -C /tmp/redis fetch --depth 1 https://github.com/redis/redis.git 6e68507c00384c43b2132293a7cc3d4b846b9c88
+        git -C /tmp/redis fetch --depth 1 https://github.com/redis/redis.git 58954a2c900ad7456b1e65365e450a059faee9e4
         git -C /tmp/redis checkout --detach FETCH_HEAD
         make -C /tmp/redis -j2 BUILD_TLS=yes MALLOC=libc OPTIMIZATION=-O2 redis-server
     - name: Test matched, incompatible and resumed handshakes
