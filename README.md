@@ -51,7 +51,8 @@ handshake. Runtime errors produce a nonzero exit status.
 p99.9 needs 1,000 successful handshakes in the row and p99.99 needs 10,000.
 Under-sampled percentiles print as N/A (JSON null). The client reports the
 observed TLS version, group, suite and certificate key algorithm separately
-from the request. Record the Redis version, TLS terminator version, instance
+from the request. With `--hello`, JSON also records the Redis version returned by the endpoint.
+Record the TLS terminator version, instance
 type, and client/server CPU usage alongside the JSON for comparisons.
 Client-side `full_per_second` includes TCP setup, Redis commands and scheduling.
 

@@ -17,6 +17,7 @@ type attempt struct {
 	tlsEnd                    time.Time
 	state                     tls.ConnectionState
 	commands                  map[string]time.Duration
+	serverVersion             string
 }
 
 func dial(address string, config *tls.Config, suite, password string, hello, set bool, timeout time.Duration) (a attempt) {
@@ -60,11 +61,23 @@ func dial(address string, config *tls.Config, suite, password string, hello, set
 	command := func(name string, args ...interface{}) bool {
 		a.stage = name
 		begin := time.Now()
-		_, a.err = client.Do(name, args...)
+		reply, err := client.Do(name, args...)
+		a.err = err
 		if a.err != nil {
 			return false
 		}
 		a.commands[name] = time.Since(begin)
+		if name == "HELLO" {
+			// HELLO 2 returns alternating keys and values, including non-strings.
+			fields, _ := redis.Values(reply, nil)
+			for i := 0; i+1 < len(fields); i += 2 {
+				key, _ := redis.String(fields[i], nil)
+				if key == "version" {
+					a.serverVersion, _ = redis.String(fields[i+1], nil)
+					break
+				}
+			}
+		}
 		return true
 	}
 	if password != "" && !command("AUTH", password) {

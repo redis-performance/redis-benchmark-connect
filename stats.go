@@ -94,6 +94,7 @@ type interval struct {
 	latency               samples
 }
 type report struct {
+	serverVersion                  string
 	full, resumed, failed, success int
 	first                          map[string]string
 	latency                        samples
@@ -111,6 +112,9 @@ func (r *report) phase(name string, d time.Duration) {
 	r.phases[name].add(d)
 }
 func (r *report) add(a attempt, start time.Time) {
+	if r.serverVersion == "" && a.serverVersion != "" {
+		r.serverVersion = a.serverVersion
+	}
 	if a.err != nil {
 		r.failures[a.stage]++
 	} else {
@@ -190,6 +194,16 @@ func (r *report) output(ps []percentile, elapsed time.Duration, hasTLS bool) map
 		}
 	}
 	out := map[string]any{"successful_connections": r.success, "elapsed_seconds": elapsed.Seconds(), "successful_phase_latencies": phases, "failures_by_phase": r.failures}
+	if r.serverVersion != "" {
+		out["observed_redis_version"] = r.serverVersion
+	} else {
+		out["observed_redis_version"] = nil
+	}
+	for _, stage := range []string{"tcp", "tls", "suite_validation", "AUTH", "HELLO", "SET", "PING"} {
+		if n := r.failures[stage]; n > 0 {
+			fmt.Printf("Failed %s attempts: %d\n", stage, n)
+		}
+	}
 	if !hasTLS {
 		return out
 	}
