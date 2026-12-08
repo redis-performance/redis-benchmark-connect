@@ -40,6 +40,7 @@ func main() {
 	flag.IntVar(&numConnections, "numConnections", 100, "Number of connections to establish")
 
 	resume := flag.Bool("tls-resume", false, "Share session tickets across connections and send PING to receive tickets")
+	serverLibrary := flag.String("server-tls-library", "", "Server TLS library/provider version from operator inventory (optional)")
 	groups := flag.String("tls-groups", "", "Colon-separated TLS 1.3 named groups (one name for a strict offer)")
 	suite := flag.String("tls-expected-suite", "", "Require the negotiated TLS 1.3 cipher suite to match")
 	parallelism := flag.Int("parallelism", 32, "Maximum simultaneous dials with -parallel")
@@ -160,6 +161,7 @@ func main() {
 		fmt.Printf("Average connection time: %.3fms\n", float64(total)/float64(time.Millisecond)/float64(report.success))
 	}
 	output := report.output(percentiles, elapsed, config != nil)
+	output["tool_version"] = version
 	output["go_version"] = runtime.Version()
 	output["architecture"] = runtime.GOARCH
 	output["connections_requested"] = numConnections
@@ -169,6 +171,11 @@ func main() {
 	output["authenticated"] = password != ""
 	output["timeout_seconds"] = timeout.Seconds()
 	if config != nil {
+		output["verification_enabled"] = !config.InsecureSkipVerify
+		output["client_certificate_configured"] = len(config.Certificates) > 0
+		if *serverLibrary != "" {
+			output["operator_reported_server_tls_library"] = *serverLibrary
+		}
 		output["session_cache_enabled"] = *resume
 		output["crypto_provider"] = "Go crypto/tls"
 		output["requested_tls_groups"] = *groups

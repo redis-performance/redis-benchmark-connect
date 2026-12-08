@@ -70,3 +70,14 @@ in some cases the dollowing command is also bneeded on the client side to enable
 ```bash
 ulimit -n 40960
 ```
+The JSON `by_session_type` entries report independent counts, maxima and
+percentiles for full and resumed handshakes, including within each second.
+`verification_enabled` records client policy, and the observed connection
+reports whether Go verified a certificate chain. Supply inventory information
+with `--server-tls-library` to record the operator-reported TLS terminator
+version separately from client observations.
+
+To run the Redis interoperability test locally, build the benchmark and run
+`python3 tests/named_groups.py ./rbc /path/to/redis-server`. The test generates
+a temporary certificate, starts TLS-only loopback endpoints, and checks both
+groups, parallel execution, resumption, errors and reported metadata.

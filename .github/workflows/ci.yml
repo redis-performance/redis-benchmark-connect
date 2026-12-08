@@ -70,3 +70,21 @@ jobs:
       timeout-minutes: 10
       run: |
         TLS_PROTOCOLS="tlsv1.3" TLS=1 ./tests/run_tests.sh
+
+  named-groups:
+    runs-on: ubuntu-latest
+    container: golang:1.25-trixie
+    steps:
+    - uses: actions/checkout@v6
+    - name: Build Redis with native group selection
+      run: |
+        apt-get update -qq
+        apt-get install -y --no-install-recommends libssl-dev python3 openssl
+        git init /tmp/redis
+        git -C /tmp/redis fetch --depth 1 https://github.com/redis/redis.git 6e68507c00384c43b2132293a7cc3d4b846b9c88
+        git -C /tmp/redis checkout --detach FETCH_HEAD
+        make -C /tmp/redis -j2 BUILD_TLS=yes MALLOC=libc OPTIMIZATION=-O2 redis-server
+    - name: Test matched, incompatible and resumed handshakes
+      run: |
+        go build -o /tmp/connect .
+        python3 tests/named_groups.py /tmp/connect /tmp/redis/src/redis-server

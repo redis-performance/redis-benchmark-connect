@@ -78,3 +78,20 @@ func TestSeparateConnectionPhases(t *testing.T) {
 		t.Fatal("incorrect phase classification")
 	}
 }
+func TestIndependentSessionLatencies(t *testing.T) {
+	r := newReport()
+	ps, _ := parsePercentiles("50,100")
+	epoch := time.Now()
+	for _, tc := range []struct {
+		resumed bool
+		d       time.Duration
+	}{{false, time.Millisecond}, {true, time.Microsecond}, {true, 3 * time.Microsecond}} {
+		r.add(attempt{tlsEnd: epoch, handshake: tc.d, state: tls.ConnectionState{HandshakeComplete: true, DidResume: tc.resumed}}, epoch)
+	}
+	for _, p := range []*populations{&r.classes, &r.ring[0].classes} {
+		f, s := p.full.summary(ps), p.resumed.summary(ps)
+		if f["max_us"] != int64(1000) || s["max_us"] != int64(3) || f["percentiles_us"].(map[string]any)["p50"] != nil || s["percentiles_us"].(map[string]any)["p50"] == nil {
+			t.Fatalf("incorrect independent distributions: %v, %v", f, s)
+		}
+	}
+}

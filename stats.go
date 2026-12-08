@@ -88,12 +88,27 @@ func (s samples) summary(ps []percentile) map[string]any {
 	return row
 }
 
+type populations struct{ full, resumed samples }
+
+func (p *populations) record(resumed bool, d time.Duration) {
+	if resumed {
+		p.resumed.add(d)
+	} else {
+		p.full.add(d)
+	}
+}
+func (p *populations) summaries(ps []percentile) map[string]any {
+	return map[string]any{"full": p.full.summary(ps), "resumed": p.resumed.summary(ps)}
+}
+
 type interval struct {
+	classes               populations
 	second                int64
 	full, resumed, failed int
 	latency               samples
 }
 type report struct {
+	classes                        populations
 	serverVersion                  string
 	full, resumed, failed, success int
 	first                          map[string]string
@@ -148,6 +163,10 @@ func (r *report) add(a attempt, start time.Time) {
 	}
 	if r.first == nil {
 		r.first = map[string]string{"protocol": tls.VersionName(a.state.Version), "group": a.state.CurveID.String(), "cipher": tls.CipherSuiteName(a.state.CipherSuite)}
+		r.first["certificate_verification"] = "unverified"
+		if len(a.state.VerifiedChains) > 0 {
+			r.first["certificate_verification"] = "verified"
+		}
 		if len(a.state.PeerCertificates) > 0 {
 			r.first["certificate_public_key_algorithm"] = a.state.PeerCertificates[0].PublicKeyAlgorithm.String()
 		}
@@ -166,8 +185,10 @@ func (r *report) add(a attempt, start time.Time) {
 			bucket.full++
 		}
 	}
+	r.classes.record(a.state.DidResume, a.handshake)
 	r.latency.add(a.handshake)
 	if bucket != nil {
+		bucket.classes.record(a.state.DidResume, a.handshake)
 		bucket.latency.add(a.handshake)
 	}
 }
@@ -209,6 +230,11 @@ func (r *report) output(ps []percentile, elapsed time.Duration, hasTLS bool) map
 	}
 	row := r.latency.summary(ps)
 	printRow("TLS handshake latency", row, ps)
+	row["by_session_type"] = r.classes.summaries(ps)
+	if r.resumed > 0 {
+		printRow("Full TLS handshake latency", r.classes.full.summary(ps), ps)
+		printRow("Resumed TLS handshake latency", r.classes.resumed.summary(ps), ps)
+	}
 	row["full"] = r.full
 	row["resumed"] = r.resumed
 	row["failed"] = r.failed
@@ -226,6 +252,7 @@ func (r *report) output(ps []percentile, elapsed time.Duration, hasTLS bool) map
 			continue
 		}
 		s := b.latency.summary(ps)
+		s["by_session_type"] = b.classes.summaries(ps)
 		s["elapsed_second"] = i
 		s["full"] = b.full
 		s["resumed"] = b.resumed
