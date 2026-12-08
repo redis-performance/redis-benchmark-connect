@@ -1,0 +1,57 @@
+package main
+
+import (
+	"crypto/tls"
+	"crypto/x509"
+	"net/http/httptest"
+	"testing"
+	"time"
+)
+
+func TestNamedGroupDial(t *testing.T) {
+	for _, group := range []tls.CurveID{tls.X25519, tls.X25519MLKEM768} {
+		srv := httptest.NewUnstartedServer(nil)
+		srv.TLS = &tls.Config{MinVersion: tls.VersionTLS13, MaxVersion: tls.VersionTLS13, CurvePreferences: []tls.CurveID{group}}
+		srv.StartTLS()
+		roots := x509.NewCertPool()
+		roots.AddCert(srv.Certificate())
+		cfg := &tls.Config{RootCAs: roots, ServerName: "127.0.0.1", MinVersion: tls.VersionTLS13, MaxVersion: tls.VersionTLS13, CurvePreferences: []tls.CurveID{group}}
+		start := time.Now()
+		a := dial(srv.Listener.Addr().String(), cfg, "", "", false, false, 2*time.Second)
+		if a.err != nil || a.state.CurveID != group {
+			t.Fatalf("group %s: %v, got %s", group, a.err, a.state.CurveID)
+		}
+		cfg = cfg.Clone()
+		if group == tls.X25519 {
+			cfg.CurvePreferences = []tls.CurveID{tls.X25519MLKEM768}
+		} else {
+			cfg.CurvePreferences = []tls.CurveID{tls.X25519}
+		}
+		bad := dial(srv.Listener.Addr().String(), cfg, "", "", false, false, 2*time.Second)
+		if bad.err == nil || bad.stage != "tls" {
+			t.Fatal("mismatch did not fail during TLS")
+		}
+		r := newReport()
+		r.add(a, start)
+		r.add(bad, start)
+		if r.full != 1 || r.failed != 1 || r.success != 1 || r.ring[int64(a.tlsEnd.Sub(start)/time.Second)%60].latency.h.TotalCount() != 1 {
+			t.Fatal("incorrect handshake accounting")
+		}
+		srv.Close()
+	}
+}
+func TestTails(t *testing.T) {
+	ps, err := parsePercentiles("0,50,99,99.9,99.99,100")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var h samples
+	for i := 1; i <= 1000; i++ {
+		h.add(time.Duration(i) * time.Microsecond)
+	}
+	row := h.summary(ps)
+	vals := row["percentiles_us"].(map[string]any)
+	if vals["p99.9"] == nil || vals["p99.99"] != nil || row["max_us"] != int64(1000) {
+		t.Fatal(row)
+	}
+}

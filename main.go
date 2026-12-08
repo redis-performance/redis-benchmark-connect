@@ -3,13 +3,16 @@ package main
 import (
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"flag"
 	"fmt"
+	"net"
 	"os"
+	"runtime"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
-
-	"github.com/gomodule/redigo/redis"
 )
 
 var version = "1.0.3"
@@ -33,9 +36,16 @@ func main() {
 	flag.BoolVar(&parallel, "parallel", false, "Run connections in parallel")
 	flag.BoolVar(&showVersion, "version", false, "Display version")
 	flag.BoolVar(&hello, "hello", false, "Send Hello command after connection")
-	flag.BoolVar(&outputFile, "outputFile", false, "Send per connection timing to a file, provide a file name")
+	flag.BoolVar(&outputFile, "outputFile", false, "Append per-connection timings in milliseconds to output.txt")
 	flag.IntVar(&numConnections, "numConnections", 100, "Number of connections to establish")
 
+	resume := flag.Bool("tls-resume", false, "Share session tickets across connections and send PING to receive tickets")
+	groups := flag.String("tls-groups", "", "Colon-separated TLS 1.3 named groups (one name for a strict offer)")
+	suite := flag.String("tls-expected-suite", "", "Require the negotiated TLS 1.3 cipher suite to match")
+	parallelism := flag.Int("parallelism", 32, "Maximum simultaneous dials with -parallel")
+	timeout := flag.Duration("timeout", 30*time.Second, "Timeout for connection setup and Redis I/O")
+	tails := flag.String("print-percentiles", "50,99,99.9", "Comma-separated latency percentiles")
+	jsonPath := flag.String("json-out-file", "", "Write structured results to this path")
 	flag.Parse()
 
 	if showHelp {
@@ -48,49 +58,145 @@ func main() {
 		return
 	}
 
-	redisAddress := fmt.Sprintf("%s:%s", targetIP, port)
-
-	if flag.Lookup("tls") != nil && flag.Lookup("tls").DefValue != flag.Lookup("tls").Value.String() {
-		useTLS = true
+	if numConnections <= 0 || *parallelism <= 0 || *timeout <= 0 {
+		fatal(fmt.Errorf("numConnections, parallelism and timeout must be positive"))
 	}
-
+	percentiles, err := parsePercentiles(*tails)
+	if err != nil {
+		fatal(err)
+	}
+	var config *tls.Config
 	if useTLS {
-		establishTLSConnections(redisAddress, password, tlsVersion, certFile, certKey, caCertFile, tlsInsecureSkipVerify, numConnections, parallel, hello, outputFile)
-	} else {
-		establishUnencryptedConnections(redisAddress, password, numConnections, parallel, hello, outputFile)
+		config, err = createTLSConfig(tlsVersion, certFile, certKey, caCertFile, tlsInsecureSkipVerify)
+		if err != nil {
+			fatal(err)
+		}
+		config.ServerName = targetIP
+		if *resume {
+			config.ClientSessionCache = tls.NewLRUClientSessionCache(1)
+		}
+		if *groups != "" {
+			if tlsVersion != "1.3" {
+				fatal(fmt.Errorf("--tls-groups requires --tlsVersion 1.3"))
+			}
+			for _, name := range strings.Split(*groups, ":") {
+				group, ok := map[string]tls.CurveID{"X25519": tls.X25519, "X25519MLKEM768": tls.X25519MLKEM768,
+					"P-256": tls.CurveP256, "P-384": tls.CurveP384, "P-521": tls.CurveP521}[name]
+				if !ok {
+					fatal(fmt.Errorf("unsupported TLS group %q", name))
+				}
+				config.CurvePreferences = append(config.CurvePreferences, group)
+			}
+		}
+		if *suite != "" {
+			allowed := false
+			for _, s := range tls.CipherSuites() {
+				if s.Name == *suite && len(s.SupportedVersions) == 1 && s.SupportedVersions[0] == tls.VersionTLS13 {
+					allowed = true
+				}
+			}
+			if tlsVersion != "1.3" || !allowed {
+				fatal(fmt.Errorf("expected a TLS 1.3 suite with --tlsVersion 1.3"))
+			}
+		}
+	} else if *groups != "" || *suite != "" || *resume {
+		fatal(fmt.Errorf("TLS settings require --tls"))
 	}
-}
-
-func establishTLSConnections(redisAddress, password, tlsVersion, certFile, certKey, caCertFile string, InsecureSkipVerify bool, numConnections int, parallel, hello, outputFile bool) {
-	fmt.Println("Using TLS for connection")
-
-	tlsConfig, tlsConfigError := createTLSConfig(tlsVersion, certFile, certKey, caCertFile, InsecureSkipVerify)
-
-	if tlsConfigError != nil {
-		fmt.Printf("error in TLS config: %v", tlsConfigError)
-	}
-
+	workers := 1
 	if parallel {
-		testAndMeasureConnectionsParallel(redisAddress, password, tlsConfig, numConnections, hello, outputFile)
-	} else {
-		testAndMeasureConnections(redisAddress, password, tlsConfig, numConnections, hello, outputFile)
+		workers = min(numConnections, *parallelism)
+	}
+	var file *os.File
+	if outputFile {
+		file, err = os.OpenFile("output.txt", os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
+		if err != nil {
+			fatal(err)
+		}
+	}
+	started := time.Now()
+	var next atomic.Int64
+	var wg sync.WaitGroup
+	results := make(chan attempt, workers)
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for next.Add(1) <= int64(numConnections) {
+				results <- dial(net.JoinHostPort(targetIP, port), config, *suite, password, hello, setCommand, *timeout)
+			}
+		}()
+	}
+	go func() { wg.Wait(); close(results) }()
+	report := newReport()
+	var total time.Duration
+	var firstError error
+	for a := range results {
+		report.add(a, started)
+		if a.err != nil {
+			if firstError == nil {
+				firstError = fmt.Errorf("%s: %w", a.stage, a.err)
+			}
+			continue
+		}
+		total += a.connected
+		if file != nil {
+			if _, err = fmt.Fprintf(file, "%.3f\n", float64(a.connected)/float64(time.Millisecond)); err != nil {
+				fatal(err)
+			}
+		}
+	}
+	if file != nil {
+		if err = file.Close(); err != nil {
+			fatal(err)
+		}
+	}
+	elapsed := time.Since(started)
+	kind := "unencrypted"
+	if config != nil {
+		kind = "TLS"
+	}
+	fmt.Printf("Established %d %s connections in %v\n", report.success, kind, elapsed)
+	if report.success > 0 {
+		fmt.Printf("Average connection time: %.3fms\n", float64(total)/float64(time.Millisecond)/float64(report.success))
+	}
+	output := report.output(percentiles, elapsed, config != nil)
+	output["go_version"] = runtime.Version()
+	output["architecture"] = runtime.GOARCH
+	output["connections_requested"] = numConnections
+	output["workers"] = workers
+	output["hello"] = hello
+	output["set_command"] = setCommand
+	output["authenticated"] = password != ""
+	output["timeout_seconds"] = timeout.Seconds()
+	if config != nil {
+		output["session_cache_enabled"] = *resume
+		output["crypto_provider"] = "Go crypto/tls"
+		output["requested_tls_groups"] = *groups
+		output["requested_tls_version"] = tlsVersion
+		output["expected_tls_suite"] = *suite
+	}
+	if *jsonPath != "" {
+		data, err := json.MarshalIndent(output, "", "  ")
+		if err != nil {
+			fatal(err)
+		}
+		if err = os.WriteFile(*jsonPath, append(data, '\n'), 0644); err != nil {
+			fatal(err)
+		}
+	}
+	if firstError != nil {
+		fatal(firstError)
 	}
 }
-
-func establishUnencryptedConnections(redisAddress, password string, numConnections int, parallel, hello, outputFile bool) {
-	fmt.Println("Using unencrypted connection")
-
-	if parallel {
-		testAndMeasureConnectionsParallel(redisAddress, password, nil, numConnections, hello, outputFile)
-	} else {
-		testAndMeasureConnections(redisAddress, password, nil, numConnections, hello, outputFile)
-	}
-}
+func fatal(err error) { fmt.Fprintln(os.Stderr, err); os.Exit(1) }
 
 func createTLSConfig(tlsVersion, certFile, certKey, caCertFile string, tlsInsecureSkipVerify bool) (*tls.Config, error) {
 	tlsConfig := &tls.Config{}
 
 	// Load client certificate and private key if provided
+	if (certFile == "") != (certKey == "") {
+		return nil, fmt.Errorf("provide both certFile and certKey")
+	}
 	if certFile != "" && certKey != "" {
 		cert, err := tls.LoadX509KeyPair(certFile, certKey)
 		if err != nil {
@@ -106,7 +212,9 @@ func createTLSConfig(tlsVersion, certFile, certKey, caCertFile string, tlsInsecu
 			return nil, fmt.Errorf("error reading CA certificate file: %v", err)
 		}
 		caCertPool := x509.NewCertPool()
-		caCertPool.AppendCertsFromPEM(caCert)
+		if !caCertPool.AppendCertsFromPEM(caCert) {
+			return nil, fmt.Errorf("CA file contains no certificates")
+		}
 		tlsConfig.RootCAs = caCertPool
 	}
 
@@ -114,8 +222,10 @@ func createTLSConfig(tlsVersion, certFile, certKey, caCertFile string, tlsInsecu
 		// Set TLS version based on the specified parameter
 		switch tlsVersion {
 		case "1.2":
+			tlsConfig.MinVersion = tls.VersionTLS12
 			tlsConfig.MaxVersion = tls.VersionTLS12
 		case "1.3":
+			tlsConfig.MinVersion = tls.VersionTLS13
 			tlsConfig.MaxVersion = tls.VersionTLS13
 		default:
 			return nil, fmt.Errorf("invalid TLS version specified")
@@ -131,137 +241,4 @@ func createTLSConfig(tlsVersion, certFile, certKey, caCertFile string, tlsInsecu
 	tlsConfig.InsecureSkipVerify = tlsInsecureSkipVerify
 
 	return tlsConfig, nil
-}
-
-func testAndMeasureConnections(redisAddress, password string, tlsConfig *tls.Config, numConnections int, hello, outputFile bool) {
-	startTime := time.Now()
-	var totalConnectionTime float32
-	var file *os.File
-
-	for i := 0; i < numConnections; i++ {
-		connStartTime := time.Now()
-
-		conn, err := redis.Dial("tcp", redisAddress, redis.DialPassword(password))
-
-		if tlsConfig != nil {
-			conn, err = redis.Dial(
-				"tcp",
-				redisAddress,
-				redis.DialPassword(password),
-				redis.DialTLSConfig(tlsConfig),
-				redis.DialUseTLS(true),
-				redis.DialTLSSkipVerify(tlsConfig.InsecureSkipVerify),
-				redis.DialKeepAlive(time.Duration(0)))
-		}
-
-		if err != nil {
-			fmt.Printf("Failed to connect to Redis %s:%s: %v\n", redisAddress, password, err)
-			return
-		}
-		connElapsedTime := time.Since(connStartTime)
-		if outputFile {
-			file, err = os.OpenFile("output.txt", os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
-			if err != nil {
-				fmt.Println("Error creating file:", err)
-				return
-			}
-			_, err = fmt.Fprintf(file, "%.3f\n", float32(connElapsedTime.Milliseconds()))
-			if err != nil {
-				fmt.Println("Error writing to the file:", err)
-				return
-			}
-			defer file.Close()
-		}
-
-		if hello {
-			_, err = conn.Do("HELLO")
-			duration := 10 * time.Second
-			time.Sleep(duration)
-			if err != nil {
-				fmt.Println("Failed to execute HELLO command:", err)
-				conn.Close()
-				return
-			}
-		}
-
-		defer conn.Close()
-
-		totalConnectionTime += float32(connElapsedTime.Milliseconds())
-	}
-
-	elapsedTime := time.Since(startTime)
-	avgConnectionTime := totalConnectionTime / float32(numConnections)
-
-	if tlsConfig != nil {
-		fmt.Printf("Established %d TLS connections in %v\nAverage connection time: %.3fms\n", numConnections, elapsedTime, avgConnectionTime)
-	} else {
-		fmt.Printf("Established %d unencrypted connections in %v\nAverage connection time:  %.3fms\n", numConnections, elapsedTime, avgConnectionTime)
-	}
-}
-
-func testAndMeasureConnectionsParallel(redisAddress, password string, tlsConfig *tls.Config, numConnections int, hello, outputFile bool) {
-	var wg sync.WaitGroup
-	startTime := time.Now()
-	var totalConnectionTime float32
-	var file *os.File
-
-	for i := 0; i < numConnections; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-
-			connStartTime := time.Now()
-
-			conn, err := redis.Dial("tcp", redisAddress, redis.DialPassword(password))
-
-			if tlsConfig != nil {
-				conn, err = redis.Dial("tcp", redisAddress, redis.DialPassword(password), redis.DialTLSConfig(tlsConfig), redis.DialKeepAlive(time.Duration(0)))
-			}
-
-			if err != nil {
-				fmt.Printf("Failed to connect to Redis %s:%s: %v\n", redisAddress, password, err)
-				return
-			}
-			connElapsedTime := time.Since(connStartTime)
-			if outputFile {
-				file, err = os.OpenFile("output.txt", os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
-
-				if err != nil {
-					fmt.Println("Error creating file:", err)
-					return
-				}
-				_, err = fmt.Fprintf(file, "%.3f\n", float32(connElapsedTime.Milliseconds()))
-				if err != nil {
-					fmt.Println("Error writing to the file:", err)
-					return
-				}
-				defer file.Close()
-			}
-
-			if hello {
-				_, err = conn.Do("HELLO")
-				duration := 10 * time.Second
-				time.Sleep(duration)
-				if err != nil {
-					fmt.Println("Failed to execute HELLO command:", err)
-					conn.Close()
-					return
-				}
-			}
-
-			defer conn.Close()
-			totalConnectionTime += float32(connElapsedTime.Milliseconds())
-		}()
-	}
-
-	wg.Wait()
-
-	elapsedTime := time.Since(startTime)
-	avgConnectionTime := totalConnectionTime / float32(numConnections)
-
-	if tlsConfig != nil {
-		fmt.Printf("Established %d TLS connections in %v\nAverage connection time: %.3fms\n", numConnections, elapsedTime, avgConnectionTime)
-	} else {
-		fmt.Printf("Established %d unencrypted connections in %v\nAverage connection time: %.3fms\n", numConnections, elapsedTime, avgConnectionTime)
-	}
 }

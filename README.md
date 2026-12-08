@@ -4,46 +4,56 @@
 
 Clone the repo and build the application by running:
 ```bash
-go build -o rbc main.go
+go build -o rbc .
 ```
 
-use the flags to connect and measure the performance of a redis instance:
+Run `./rbc --help` for all options. Go 1.25 or newer is required.
 
-```text
-Please provide at least one flag
-  -caCertFile string
-        Path a file containing CA certificates
-  -certFile string
-        Path to client certificate
-  -certKey string
-        Path to client private key
-  -hello
-        Send Hello command after connection
-  -help
-        Display usage
-  -ip string
-        Redis server IP address (default "localhost")
-  -numConnections int
-        Number of connections to establish (default 100)
-  -outputFile
-        Send per connection timing to a file, provide a file name
-  -parallel
-        Run connections in parallel
-  -password string
-        Redis server password
-  -port string
-        Redis server port (default "6379")
-  -setCommand
-        Send additional SET command for every connection
-  -tls
-        Use TLS for connection
-  -tlsSkipVerify
-        Skip verification of server certificate
-  -tlsVersion string
-        TLS version (1.2 or 1.3) (default "1.2")
-  -version
-        Display version
+## Classical and hybrid TLS handshakes
+
+On Graviton4 or x86_64, point the client at an existing TLS endpoint, supply
+its trusted CA, and use the same server, certificate and workload for both
+runs. Configure the endpoint to allow the named group for each run and the
+same TLS 1.3 cipher suite. The expected-suite option validates the actual
+suite. The certificate must identify the hostname used with `--ip`.
+
+```sh
+host=redis.example.com
+port=6380
+ca=/path/to/redis-ca.pem
+for group in X25519 X25519MLKEM768; do
+  ./rbc --ip "$host" --port "$port" --caCertFile "$ca" --tls --tlsVersion 1.3 \
+    --tls-groups "$group" --tls-expected-suite TLS_AES_128_GCM_SHA256 \
+    --numConnections 1000 --print-percentiles 50,99,99.9,99.99 \
+    --json-out-file "$group.json"
+done
 ```
+
+Each attempt opens one fresh TCP connection and closes it after optional
+Redis setup. The loop above measures sequential churn. Add `--parallel
+--parallelism 16` for a bounded connection storm. To measure session
+resumption separately, add `--tls-resume` and choose new output filenames.
+That mode permits tickets and sends a read-only PING on every connection so
+the client can receive TLS 1.3 tickets. Check the actual full and resumed
+counts. `--hello` adds a read-only HELLO 2. `--setCommand` writes the key
+`redis-benchmark-connect`. For an ordinary plaintext run omit the TLS options.
+
+Handshake timing starts after TCP connects and stops before Redis AUTH,
+HELLO or SET. The summary and JSON include successful observation counts,
+raw maxima, HDR percentiles, full handshakes per elapsed second, failures,
+and nonempty one-second buckets from the last 60 seconds of handshake activity.
+The whole-run aggregate includes older samples. Every connection in this
+dedicated tool is a new dial to the configured endpoint. It does not discover
+cluster shards or maintain a persistent workload pool. A mismatched group
+fails during TLS; an AUTH error is counted separately after a successful
+handshake. Runtime errors produce a nonzero exit status.
+
+p99.9 needs 1,000 successful handshakes in the row and p99.99 needs 10,000.
+Under-sampled percentiles print as N/A (JSON null). The client reports the
+observed TLS version, group, suite and certificate key algorithm separately
+from the request. Record the Redis version, TLS terminator version, instance
+type, and client/server CPU usage alongside the JSON for comparisons.
+Client-side `full_per_second` includes TCP setup, Redis commands and scheduling.
 
 ## OS Configuration
 

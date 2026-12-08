@@ -15,7 +15,7 @@ go mod download
 go build -o redis_benchmark_connect .
 ```
 
-Requires **Go 1.20 or later** and `openssl` on the PATH for TLS certificate generation.
+Requires **Go 1.25 or later** and `openssl` on the PATH for TLS certificate generation.
 
 ## Branch naming
 
