@@ -33,6 +33,7 @@ def exercise(root, group, other):
                     time.sleep(.05)
             for mode, offer, suite, flags in (
                 ("sequential", group, SUITE, []), ("parallel", group, SUITE, ["--parallel", "--parallelism", "3"]),
+                ("unverified", group, SUITE, ["--tlsSkipVerify"]),
                 ("resume", group, SUITE, ["--tls-resume"]), ("mismatch", other, SUITE, []),
                 ("suite", group, "TLS_AES_256_GCM_SHA384", []), ("auth", group, SUITE, ["--password", "test-only"]),
             ):
@@ -45,13 +46,18 @@ def exercise(root, group, other):
                 failure = {"mismatch": "tls", "suite": "suite_validation", "auth": "AUTH"}.get(mode)
                 assert (p.returncode != 0) == bool(failure), (mode, p.stderr)
                 assert data["failures_by_phase"] == ({failure: 12} if failure else {}), data
-                assert data["verification_enabled"] and data["requested_tls_groups"] == offer
+                successes = 0 if failure else 12
+                assert data["successful_connections"] == successes
+                assert f"Established {successes} TLS connections in ".encode() in p.stdout
+                assert data["authentication_requested"] == (mode == "auth")
+                assert data["verification_enabled"] == (mode != "unverified")
+                assert data["requested_tls_groups"] == offer
                 if mode == "mismatch":
                     assert (h["observations"], h["failed"]) == (0, 12), h
                     continue
                 actual = h["first_observed_connection"]
                 assert (actual["protocol"], actual["group"], actual["cipher"], actual["certificate_verification"]) == (
-                    "TLS 1.3", group, SUITE, "verified"), actual
+                    "TLS 1.3", group, SUITE, "unverified" if mode == "unverified" else "verified"), actual
                 resumed = 11 if mode == "resume" else 0
                 assert (h["full"], h["resumed"], h["failed"]) == (12 - resumed, resumed, 0), h
                 assert sum(row["observations"] for row in h["seconds"]) == 12, h

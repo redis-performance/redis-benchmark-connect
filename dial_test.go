@@ -37,6 +37,11 @@ func TestNamedGroupDial(t *testing.T) {
 		if r.full != 1 || r.failed != 1 || r.success != 1 || r.ring[int64(a.tlsEnd.Sub(start)/time.Second)%60].latency.h.TotalCount() != 1 {
 			t.Fatal("incorrect handshake accounting")
 		}
+		ps, _ := parsePercentiles("99.9")
+		output := r.output(ps, time.Since(start), true)
+		if output["successful_connections"] != 1 || output["failures_by_phase"].(map[string]int)["tls"] != 1 {
+			t.Fatal(output)
+		}
 		srv.Close()
 	}
 }

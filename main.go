@@ -168,7 +168,7 @@ func main() {
 	output["workers"] = workers
 	output["hello"] = hello
 	output["set_command"] = setCommand
-	output["authenticated"] = password != ""
+	output["authentication_requested"] = password != ""
 	output["timeout_seconds"] = timeout.Seconds()
 	if config != nil {
 		output["verification_enabled"] = !config.InsecureSkipVerify
