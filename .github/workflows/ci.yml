@@ -37,8 +37,8 @@ jobs:
     - name: Run Redis
       run: |
         redis-server  --tls-port 6380 --port 6379  \
-            --tls-cert-file ./tls/redis.crt  \
-            --tls-key-file ./tls/redis.key  \
+            --tls-cert-file ./tls/server.crt  \
+            --tls-key-file ./tls/server.key  \
             --tls-ca-cert-file ./tls/ca.crt \
             --tls-auth-clients no \
             --daemonize yes

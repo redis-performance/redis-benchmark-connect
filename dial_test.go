@@ -55,3 +55,26 @@ func TestTails(t *testing.T) {
 		t.Fatal(row)
 	}
 }
+
+// A successful TLS negotiation remains observable when the subsequent Redis
+// command fails. A TCP refusal, however, has no TLS outcome.
+func TestSeparateConnectionPhases(t *testing.T) {
+	srv := httptest.NewTLSServer(nil)
+	roots := x509.NewCertPool()
+	roots.AddCert(srv.Certificate())
+	cfg := &tls.Config{RootCAs: roots, ServerName: "127.0.0.1"}
+	address := srv.Listener.Addr().String()
+	start := time.Now()
+	a := dial(address, cfg, "", "invalid", false, false, 500*time.Millisecond)
+	srv.Close()
+	if a.stage != "AUTH" || a.err == nil || !a.state.HandshakeComplete {
+		t.Fatalf("expected a Redis AUTH error after TLS: %v %v", a.stage, a.err)
+	}
+	b := dial(address, cfg, "", "", false, false, 500*time.Millisecond)
+	r := newReport()
+	r.add(a, start)
+	r.add(b, start)
+	if r.success != 0 || r.full != 1 || r.failed != 0 || r.failures["tcp"] != 1 || r.failures["AUTH"] != 1 {
+		t.Fatal("incorrect phase classification")
+	}
+}

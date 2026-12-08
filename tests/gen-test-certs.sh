@@ -44,7 +44,8 @@ openssl req \
 cat > tls/openssl.cnf <<_END_
 [ server_cert ]
 keyUsage = digitalSignature, keyEncipherment
-nsCertType = server
+extendedKeyUsage = serverAuth
+subjectAltName = DNS:localhost, IP:127.0.0.1
 
 [ client_cert ]
 keyUsage = digitalSignature, keyEncipherment
