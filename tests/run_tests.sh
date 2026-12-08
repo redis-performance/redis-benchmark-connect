@@ -28,7 +28,7 @@ run_tests() {
 		printf "Running $title:\n\n"
 	fi
 
-	cd $ROOT/tests
+	cd "$ROOT"
 
 	local E=0
 	{
@@ -48,19 +48,18 @@ run_tests() {
 
 #----------------------------------------------------------------------------------------------
 
-TLS_KEY=$ROOT/tests/tls/redis.key
-TLS_CERT=$ROOT/tests/tls/redis.crt
-TLS_CACERT=$ROOT/tests/tls/ca.crt
+TLS_CACERT=$ROOT/tls/ca.crt
 OSS_STANDALONE=1
 
 TEST_ARGS=" "
-[[ $TLS == 1 ]] && TEST_ARGS+=" --port 6380 --certFile $TLS_CERT --certKey $TLS_KEY --caCertFile $TLS_CACERT --tlsSkipVerify --tls"
+[[ $TLS == 1 ]] && TEST_ARGS+=" --port 6380 --caCertFile $TLS_CACERT --tls"
 
-cd $ROOT/tests
+if [[ -n ${TLS_PROTOCOLS:-} ]]; then TEST_ARGS+=" --tlsVersion ${TLS_PROTOCOLS#tlsv}"; fi
+cd "$ROOT"
 
 E=0
 [[ $OSS_STANDALONE == 1 ]] && {
-	(TLS_KEY=$TLS_KEY TLS_CERT=$TLS_CERT TLS_CACERT=$TLS_CACERT TEST_ARGS="${TEST_ARGS}" run_tests "tests on OSS standalone")
+	(TLS_CACERT=$TLS_CACERT TEST_ARGS="${TEST_ARGS}" run_tests "tests on OSS standalone")
 	((E |= $?))
 } || true
 
