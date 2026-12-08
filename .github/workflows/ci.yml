@@ -86,5 +86,6 @@ jobs:
         make -C /tmp/redis -j2 BUILD_TLS=yes MALLOC=libc OPTIMIZATION=-O2 redis-server
     - name: Test matched, incompatible and resumed handshakes
       run: |
+        git config --global --add safe.directory "$GITHUB_WORKSPACE"
         go build -o /tmp/connect .
         python3 tests/named_groups.py /tmp/connect /tmp/redis/src/redis-server
